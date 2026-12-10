@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>TV Lite – Administration</title>
+<style>
+:root{--bg:#0f1115;--card:#181b22;--line:#2a2f3a;--tx:#e8eaf0;--mu:#8b93a5;--ac:#4f8cff;--ok:#2ecc71;--bad:#ff5d5d;--warn:#f5a623}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,sans-serif;padding:12px;max-width:900px;margin:auto}
+h1{font-size:20px;margin:6px 0 12px}h2{font-size:16px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+input,select,button,textarea{font:inherit;color:var(--tx);background:#0f1115;border:1px solid var(--line);border-radius:8px;padding:10px;width:100%;margin:4px 0}
+button{background:var(--ac);border:0;font-weight:600;cursor:pointer}button.sec{background:#2a2f3a}button.bad{background:var(--bad)}button.sm{width:auto;padding:7px 10px;font-size:13px;margin:3px 3px 0 0}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 140px}
+.tag{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600}
+.ok{background:#12351f;color:var(--ok)}.ko{background:#3a1717;color:var(--bad)}.wa{background:#3a2a10;color:var(--warn)}
+.mu{color:var(--mu);font-size:13px}.hide{display:none}.u{border-top:1px solid var(--line);padding:10px 0}
+#msg{position:sticky;top:0;z-index:5}.m{padding:10px;border-radius:8px;margin-bottom:8px}.m.e{background:#3a1717}.m.g{background:#12351f}
+label{font-size:13px;color:var(--mu)}code{word-break:break-all}
+</style>
+</head>
+<body>
+<h1>TV Lite – Administration</h1>
+<div id="msg"></div>
+
+<div id="cfg" class="card hide">
+  <h2>Configuration (une seule fois)</h2>
+  <label>URL du projet Supabase</label><input id="cfgUrl" placeholder="https://xxxx.supabase.co">
+  <label>Clé publique (publishable / anon)</label><input id="cfgKey" placeholder="sb_publishable_...">
+  <button onclick="saveCfg()">Enregistrer</button>
+</div>
+
+<div id="login" class="card hide">
+  <h2>Connexion administrateur</h2>
+  <input id="em" type="email" placeholder="E-mail" autocomplete="username">
+  <input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+  <button onclick="doLogin()">Se connecter</button>
+  <button class="sec" onclick="resetCfg()">Changer la configuration</button>
+</div>
+
+<div id="mfa" class="card hide">
+  <h2 id="mfaTitle">Code de vérification</h2>
+  <div id="enroll" class="hide">
+    <p class="mu">Première connexion : scannez ce QR code avec une application d'authentification (Google Authenticator, Aegis, Authy…). Sur le même téléphone, copiez plutôt la clé ci-dessous dans l'application.</p>
+    <div id="qr" style="background:#fff;padding:8px;border-radius:8px;width:fit-content;max-width:100%"></div>
+    <p class="mu">Clé : <code id="secret"></code></p>
+  </div>
+  <input id="code" inputmode="numeric" placeholder="Code à 6 chiffres" maxlength="6">
+  <button onclick="verifyMfa()">Valider</button>
+</div>
+
+<div id="app" class="hide">
+  <div class="card">
+    <div class="row"><div id="who" class="mu"></div><button class="sec sm" onclick="logout()">Déconnexion</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Créer un client</h2>
+    <div class="row"><input id="nEm" type="email" placeholder="E-mail du client"><input id="nPw" placeholder="Mot de passe (8+ caractères)"></div>
+    <div class="row">
+      <select id="nKind" onchange="kindChanged()"><option value="subscription">Abonnement</option><option value="perpetual">Licence permanente</option></select>
+      <input id="nDays" type="number" value="30" placeholder="Jours">
+      <input id="nUpd" type="date" class="hide" title="Mises à jour incluses jusqu'au (vide = toutes)">
+      <input id="nDev" type="number" value="2" placeholder="Appareils max">
+    </div>
+    <button onclick="createUser()">Créer le compte et la licence</button>
+    <p class="mu">Donnez ensuite l'e-mail et le mot de passe au client (par un canal privé).</p>
+  </div>
+
+  <div class="card">
+    <h2>Clients</h2>
+    <input id="q" placeholder="Rechercher par e-mail…" oninput="render()">
+    <div id="list"></div>
+  </div>
+
+  <div class="card">
+    <h2>Réglages généraux</h2>
+    <div id="settings"></div>
+  </div>
+
+  <div class="card">
+    <h2>Outils</h2>
+    <button class="sec" onclick="exportAll()">Exporter une sauvegarde (JSON)</button>
+    <button class="sec" onclick="showAudit()">Journal des actions</button>
+    <pre id="audit" class="mu" style="white-space:pre-wrap"></pre>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const LS = { get:k=>{try{return localStorage.getItem(k)}catch(e){return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}, del:k=>{try{localStorage.removeItem(k)}catch(e){}} };
+let sb = null, users = [], cfg = null;
+
+function msg(t, ok){ const d=document.createElement('div'); d.className='m '+(ok?'g':'e'); d.textContent=t; $('msg').appendChild(d); setTimeout(()=>d.remove(), 6000); }
+function show(...ids){ ['cfg','login','mfa','app'].forEach(i=>$(i).classList.toggle('hide', !ids.includes(i))); }
+const fmt = d => d ? new Date(d).toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'}) : '—';
+const fmtD = d => d ? new Date(d).toLocaleDateString('fr-FR') : '—';
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function init(){
+  const u=LS.get('tvl_url'), k=LS.get('tvl_key');
+  if(!u||!k){ show('cfg'); return; }
+  cfg={u:u.replace(/\/$/,''),k};
+  sb = supabase.createClient(cfg.u, cfg.k, {auth:{persistSession:true, autoRefreshToken:true}});
+  afterAuth();
+}
+function saveCfg(){ const u=$('cfgUrl').value.trim(), k=$('cfgKey').value.trim(); if(!/^https:\/\/.+/.test(u)||k.length<20) return msg('URL ou clé invalide.'); LS.set('tvl_url',u); LS.set('tvl_key',k); init(); }
+function resetCfg(){ LS.del('tvl_url'); LS.del('tvl_key'); location.reload(); }
+
+async function afterAuth(){
+  const { data:{ session } } = await sb.auth.getSession();
+  if(!session){ show('login'); return; }
+  const { data:aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if(aal.currentLevel==='aal2'){ return enterApp(); }
+  show('mfa');
+  const { data:f } = await sb.auth.mfa.listFactors();
+  const verified = (f?.totp||[]).find(x=>x.status==='verified');
+  if(verified){ window._factor=verified.id; $('enroll').classList.add('hide'); $('mfaTitle').textContent='Code de vérification'; return; }
+  for(const x of (f?.totp||[])) await sb.auth.mfa.unenroll({factorId:x.id}); // facteurs non terminés
+  const { data, error } = await sb.auth.mfa.enroll({factorType:'totp', friendlyName:'TVLite-'+Date.now()});
+  if(error) return msg(error.message);
+  window._factor=data.id; $('mfaTitle').textContent='Activer la double vérification';
+  $('enroll').classList.remove('hide'); $('qr').innerHTML=''; const img=new Image(); img.src=data.totp.qr_code; img.style.maxWidth='100%'; $('qr').appendChild(img); $('secret').textContent=data.totp.secret;
+}
+async function doLogin(){
+  const { error } = await sb.auth.signInWithPassword({email:$('em').value.trim(), password:$('pw').value});
+  $('pw').value=''; if(error) return msg('Connexion refusée : '+error.message); afterAuth();
+}
+async function verifyMfa(){
+  const { data:ch, error:e1 } = await sb.auth.mfa.challenge({factorId:window._factor}); if(e1) return msg(e1.message);
+  const { error } = await sb.auth.mfa.verify({factorId:window._factor, challengeId:ch.id, code:$('code').value.trim()});
+  $('code').value=''; if(error) return msg('Code incorrect.'); afterAuth();
+}
+async function logout(){ await sb.auth.signOut(); location.reload(); }
+
+async function api(action, params={}){
+  const { data:{ session } } = await sb.auth.getSession();
+  if(!session) throw new Error('Session expirée, reconnectez-vous.');
+  const r = await fetch(cfg.u+'/functions/v1/admin',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token,'apikey':cfg.k},body:JSON.stringify({action,...params})});
+  const j = await r.json().catch(()=>({error:'Réponse invalide'}));
+  if(!r.ok||j.error){ throw new Error(j.error==='mfa_required'?'Double vérification requise.':(j.error||'Erreur')); }
+  return j;
+}
+async function run(fn, okText){ try{ const r=await fn(); if(okText) msg(okText,true); return r; }catch(e){ msg(e.message); } }
+
+async function enterApp(){
+  try{ const w=await api('whoami'); $('who').textContent='Connecté : '+w.email; show('app'); await refresh(); loadSettings(); }
+  catch(e){ msg(e.message); show('login'); }
+}
+async function refresh(){ const r=await run(()=>api('list_users')); if(r){ users=r.users; render(); } }
+
+function status(u){
+  if(!u.kind) return '<span class="tag ko">Sans licence</span>';
+  if(u.status!=='active') return '<span class="tag ko">'+(u.status==='revoked'?'Révoquée':'Suspendue')+'</span>';
+  if(u.kind==='perpetual') return '<span class="tag ok">Permanente</span>';
+  const exp=u.expires_at?new Date(u.expires_at):null;
+  if(!exp||exp<new Date()) return '<span class="tag ko">Expiré</span>';
+  const d=Math.ceil((exp-new Date())/864e5);
+  return '<span class="tag '+(d<=5?'wa':'ok')+'">Actif · '+d+' j</span>';
+}
+function render(){
+  const q=$('q').value.trim().toLowerCase();
+  $('list').innerHTML = users.filter(u=>!q||(u.email||'').toLowerCase().includes(q)).map(u=>`
+  <div class="u">
+    <div><b>${esc(u.email)}</b> ${status(u)} ${u.is_admin?'<span class="tag wa">admin</span>':''} ${u.pending_reset?'<span class="tag wa">reset demandé</span>':''}</div>
+    <div class="mu">${u.kind==='perpetual'?'Permanente · MAJ jusqu\'au '+(u.updates_until?fmtD(u.updates_until):'toutes versions'):'Abonnement · expire le '+fmt(u.expires_at)} · Appareils : ${u.device_count}/${u.max_devices??'—'} · Dernière connexion : ${fmt(u.last_sign_in_at)}${u.note?' · '+esc(u.note):''}</div>
+    <div>
+      <button class="sm" onclick="extend('${u.user_id}',30)">+30 jours</button>
+      <button class="sm sec" onclick="extendAsk('${u.user_id}')">+ N jours</button>
+      <button class="sm sec" onclick="editLic('${u.user_id}')">Modifier licence</button>
+      <button class="sm sec" onclick="devices('${u.user_id}')">Appareils</button>
+      <button class="sm sec" onclick="resetDev('${u.user_id}')">Réinit. appareils</button>
+      ${u.status==='active'?`<button class="sm bad" onclick="setStatus('${u.user_id}','revoked')">Révoquer</button><button class="sm sec" onclick="setStatus('${u.user_id}','suspended')">Suspendre</button>`:`<button class="sm" onclick="setStatus('${u.user_id}','active')">Réactiver</button>`}
+      <button class="sm sec" onclick="newPw('${u.user_id}')">Nouveau mot de passe</button>
+      <button class="sm bad" onclick="delUser('${u.user_id}')">Supprimer</button>
+    </div>
+    <div id="dv-${u.user_id}"></div>
+  </div>`).join('') || '<p class="mu">Aucun client.</p>';
+}
+function kindChanged(){ const p=$('nKind').value==='perpetual'; $('nDays').classList.toggle('hide',p); $('nUpd').classList.toggle('hide',!p); }
+async function createUser(){
+  const kind=$('nKind').value;
+  const r=await run(()=>api('create_user',{email:$('nEm').value,password:$('nPw').value,kind,days:+$('nDays').value||30,updates_until:$('nUpd').value||null,max_devices:+$('nDev').value||2}),'Compte créé.');
+  if(r){ $('nEm').value=''; $('nPw').value=''; refresh(); }
+}
+async function extend(id,days){ if(!confirm('Prolonger de '+days+' jours ? (à faire seulement après réception réelle du paiement)')) return; if(await run(()=>api('extend',{user_id:id,days}),'Prolongé.')) refresh(); }
+function extendAsk(id){ const n=parseInt(prompt('Nombre de jours à ajouter ?','30'),10); if(n>0) extend(id,n); }
+async function setStatus(id,s){ if(!confirm('Passer la licence à : '+s+' ?')) return; if(await run(()=>api('set_status',{user_id:id,status:s}),'Statut mis à jour.')) refresh(); }
+async function resetDev(id){ if(!confirm('Réinitialiser : supprimer tous les appareils de ce compte ET déconnecter toutes ses sessions ? Le client devra se reconnecter (appareils connectés : au plus tard à sa prochaine vérification, jusqu\'à 6 h).')) return; if(await run(()=>api('reset_devices',{user_id:id}),'Appareils réinitialisés et sessions fermées.')){ await refresh(); devices(id); } }
+async function newPw(id){ const p=prompt('Nouveau mot de passe (8+ caractères) :'); if(p&&await run(()=>api('reset_password',{user_id:id,password:p}),'Mot de passe changé.')) {} }
+async function delUser(id){ if(!confirm('SUPPRIMER définitivement ce compte et sa licence ?')) return; if(await run(()=>api('delete_user',{user_id:id}),'Compte supprimé.')) refresh(); }
+async function devices(id){
+  const r=await run(()=>api('list_devices',{user_id:id})); if(!r) return;
+  $('dv-'+id).innerHTML = (r.devices.length?r.devices.map(d=>`<div class="mu">• ${esc(d.name||'Appareil')} · vu ${fmt(d.last_seen)} ${d.revoked?'<b style="color:var(--bad)">(désactivé)</b>':`<button class="sm bad" onclick="revDev('${id}','${d.id}')">Désactiver</button>`}</div>`).join(''):'<div class="mu">Aucun appareil.</div>');
+}
+async function revDev(uid,rid){ if(await run(()=>api('revoke_device',{user_id:uid,device_row_id:rid}),'Appareil désactivé.')) devices(uid); }
+function editLic(id){
+  const u=users.find(x=>x.user_id===id);
+  const kind=(prompt('Type : subscription ou perpetual',u.kind||'subscription')||'').trim(); if(!['subscription','perpetual'].includes(kind)) return;
+  let exp=null, upd=null;
+  if(kind==='subscription'){ const v=prompt('Date d\'expiration (AAAA-MM-JJ HH:MM)', (u.expires_at||new Date().toISOString()).slice(0,16).replace('T',' ')); if(!v) return; exp=new Date(v.replace(' ','T')).toISOString(); }
+  else { const v=prompt('Mises à jour incluses jusqu\'au (AAAA-MM-JJ), vide = toutes versions', u.updates_until?u.updates_until.slice(0,10):''); upd=v?new Date(v).toISOString():null; }
+  const dev=parseInt(prompt('Nombre d\'appareils max',u.max_devices||2),10); if(!(dev>0)) return;
+  const note=prompt('Note (facultatif)',u.note||'')||'';
+  run(()=>api('set_license',{user_id:id,kind,status:u.status||'active',expires_at:exp,updates_until:upd,max_devices:dev,note}),'Licence enregistrée.').then(refresh);
+}
+async function loadSettings(){
+  const r=await run(()=>api('get_settings')); if(!r) return;
+  const L={grace_hours:'Tolérance hors-ligne (heures)',refresh_hours:'Revérification (heures)',default_max_devices:'Appareils par défaut'};
+  $('settings').innerHTML=r.settings.map(s=>`<label>${L[s.key]||s.key}</label><div class="row"><input id="st-${s.key}" type="number" value="${esc(s.value)}"><button class="sm" onclick="saveSetting('${s.key}')">OK</button></div>`).join('');
+}
+async function saveSetting(k){ await run(()=>api('set_setting',{key:k,value:$('st-'+k).value}),'Réglage enregistré.'); }
+async function exportAll(){
+  const r=await run(()=>api('export')); if(!r) return;
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'})); a.download='tvlite-sauvegarde-'+new Date().toISOString().slice(0,10)+'.json'; a.click();
+}
+async function showAudit(){ const r=await run(()=>api('list_audit')); if(r) $('audit').textContent=r.log.map(l=>fmt(l.at)+' · '+l.action+' · '+(l.target||'')+' '+(l.details?JSON.stringify(l.details):'')).join('\n')||'Vide.'; }
+init();
+</script>
+</body>
+</html>
