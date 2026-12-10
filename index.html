@@ -37,6 +37,8 @@ label{font-size:13px;color:var(--mu)}code{word-break:break-all}
   <input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
   <button onclick="doLogin()">Se connecter</button>
   <button class="sec" onclick="resetCfg()">Changer la configuration</button>
+  <button class="sec" onclick="diag()">Diagnostic</button>
+  <pre id="diag" class="mu" style="white-space:pre-wrap"></pre>
 </div>
 
 <div id="mfa" class="card hide">
@@ -217,6 +219,22 @@ async function exportAll(){
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'})); a.download='tvlite-sauvegarde-'+new Date().toISOString().slice(0,10)+'.json'; a.click();
 }
 async function showAudit(){ const r=await run(()=>api('list_audit')); if(r) $('audit').textContent=r.log.map(l=>fmt(l.at)+' · '+l.action+' · '+(l.target||'')+' '+(l.details?JSON.stringify(l.details):'')).join('\n')||'Vide.'; }
+async function diag(){
+  const out=[]; const log=t=>{out.push(t); $('diag').textContent=out.join('\n');};
+  const url=cfg.u+'/functions/v1/admin';
+  log('URL : '+url);
+  const { data:{ session } } = await sb.auth.getSession();
+  log('Session locale : '+(session?'oui (expire '+new Date(session.expires_at*1000).toLocaleTimeString()+')':'non'));
+  for(const t of [['GET',{}],['POST sans connexion',{method:'POST',headers:{'Content-Type':'application/json','apikey':cfg.k},body:'{"action":"whoami"}'}]]){
+    try{ const r=await fetch(url,t[1].method?t[1]:{}); log(t[0]+' -> HTTP '+r.status+' '+(await r.text()).slice(0,200)); }
+    catch(e){ log(t[0]+' -> ECHEC réseau/CORS : '+e.message); }
+  }
+  if(session){
+    try{ const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token,'apikey':cfg.k},body:'{"action":"whoami"}'}); log('POST connecté -> HTTP '+r.status+' '+(await r.text()).slice(0,300)); }
+    catch(e){ log('POST connecté -> ECHEC réseau/CORS : '+e.message); }
+  }
+  log('Fin.');
+}
 init();
 </script>
 </body>
